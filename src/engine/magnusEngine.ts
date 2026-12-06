@@ -8,6 +8,8 @@ import {
   inferMagnusVoiceCategory,
   pickMagnusVoiceClip,
 } from './magnusVoiceBank';
+import { generateMagnusMovePhrase } from './magnusPhraseGenerator';
+import { buildLiveMagnusCoachingLine } from './magnusCoachEngine';
 
 export type EnginePersona = 'stockfish' | 'magnus';
 
@@ -330,10 +332,24 @@ export function computeMagnusEmotion(params: {
   phase: GamePhase;
   mistakeReport: MoveMistakeReport | null;
   topMoveSan?: string;
+  topLine?: EngineLine | null;
+  opponentReplySan?: string | null;
+  openingName?: string;
   recentClipIds?: string[];
 }): MagnusEmotionState {
-  const { fen, evalWhiteCp, mate, playerSide, phase, mistakeReport, topMoveSan, recentClipIds = [] } =
-    params;
+  const {
+    fen,
+    evalWhiteCp,
+    mate,
+    playerSide,
+    phase,
+    mistakeReport,
+    topMoveSan,
+    topLine,
+    opponentReplySan,
+    openingName,
+    recentClipIds = [],
+  } = params;
   const playerSign = playerSide === 'w' ? 1 : -1;
   const playerCp = playerSign * evalWhiteCp;
   const chess = new Chess(fen);
@@ -370,27 +386,33 @@ export function computeMagnusEmotion(params: {
     equal_tension: 'focused',
   };
 
-  // Enrich the displayed thought with concrete move context when there was a blunder/mistake,
-  // while keeping the matched pre-made clip ID ready for instant zero-latency Magnus voice playback.
-  let thought = clip.text;
-  if (
-    mistakeReport &&
-    mistakeReport.moverColor === playerSide &&
-    (mistakeReport.verdict === 'blunder' || mistakeReport.verdict === 'mistake') &&
-    mistakeReport.missedBestSan
-  ) {
-    thought = `${clip.text} (${mistakeReport.missedBestSan} was cleaner than ${mistakeReport.lastMoveSan}.)`;
-  } else if (
-    mistakeReport &&
-    mistakeReport.moverColor !== playerSide &&
-    (mistakeReport.verdict === 'blunder' || mistakeReport.verdict === 'mistake') &&
-    topMoveSan
-  ) {
-    thought = `${clip.text} Look closely at ${topMoveSan}.`;
-  } else if (mate !== null && topMoveSan && ((playerSide === 'w' && mate > 0) || (playerSide === 'b' && mate < 0))) {
-    thought = `${clip.text} ${topMoveSan} seals the mating net.`;
-  } else if (playerCp >= -160 && playerCp <= 160 && topMoveSan && !inCheck) {
-    thought = `${clip.text} I like ${topMoveSan} here.`;
+  // Build concrete, meaningful grandmaster coaching grounded in actual board tactics,
+  // hanging pieces, king safety, move purpose, and opponent replies.
+  let thought = '';
+  if (topLine) {
+    thought = buildLiveMagnusCoachingLine({
+      fen,
+      playerSide,
+      evalWhiteCp,
+      mate,
+      topLine,
+      opponentReplySan,
+      mistakeReport,
+      openingName,
+    });
+  } else {
+    const generated = generateMagnusMovePhrase({
+      category: voiceCategory,
+      bestMoveSan: topMoveSan ?? null,
+      lastMoveSan: mistakeReport?.lastMoveSan ?? null,
+      lastMoveColor: mistakeReport?.moverColor ?? null,
+      playerSide,
+      scoreCp: playerCp,
+      mate,
+      ply: chess.moveNumber() * 2,
+      recentHashes: recentClipIds,
+    });
+    thought = generated.text;
   }
 
   return {
@@ -489,6 +511,8 @@ export function analyzeBothEnginesFast(params: {
     phase,
     mistakeReport,
     topMoveSan: mgTop?.bestSan,
+    topLine: mgTop ?? null,
+    opponentReplySan: mgOpponentReply?.lines[0]?.bestSan ?? null,
     recentClipIds,
   });
 

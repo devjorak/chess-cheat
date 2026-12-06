@@ -17,7 +17,7 @@ import {
 import { EnginePersona } from '../engine/magnusEngine';
 import { ArTriggerMode } from '../engine/arTurnTracker';
 import { PieceColor } from '../types/chess';
-import { resolveApiUrl } from '../utils/runtimeEnv';
+import { isBackendLikelyAvailable, resolveApiUrl } from '../utils/runtimeEnv';
 
 interface RayBanMetaPanelProps {
   roomCode: string;
@@ -112,6 +112,13 @@ export const RayBanMetaPanel: React.FC<RayBanMetaPanelProps> = ({
   const handleTestDatBridge = async () => {
     setTestingBridge(true);
     setBridgeTestResult(null);
+    if (!isBackendLikelyAvailable(customBackendUrl)) {
+      setBridgeTestResult(
+        'Static hosting detected — Bluetooth Open-Ear Audio & POV Capture work directly in your browser. Link a Node backend in GitHub Host to enable the live DAT SDK webhook.'
+      );
+      setTestingBridge(false);
+      return;
+    }
     try {
       const res = await fetch(resolveApiUrl('/api/glasses/frame', customBackendUrl), {
         method: 'POST',

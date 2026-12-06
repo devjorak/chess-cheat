@@ -18,7 +18,9 @@ import { BoardCorners, DEFAULT_BOARD_CORNERS } from '../engine/arHomography';
 import { ArTriggerMode, evaluateArSuggestionGate } from '../engine/arTurnTracker';
 import { EnginePersona, analyzeBothEnginesFast } from '../engine/magnusEngine';
 import { formatGlassesCallout } from '../engine/glassesAudio';
-import { resolveApiUrl, resolveWsUrl } from '../utils/runtimeEnv';
+import { isBackendLikelyAvailable, resolveApiUrl, resolveWsUrl } from '../utils/runtimeEnv';
+import { scanBoardImageLocally } from '../engine/clientBoardScanner';
+import { speakMagnusMoveReal } from '../utils/magnusVoiceEngine';
 import { ArBoardOverlay, ArOverlayArrow } from './ArBoardOverlay';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -52,7 +54,7 @@ export const PhoneArCompanion: React.FC<PhoneArCompanionProps> = ({
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   const [laptopConnected, setLaptopConnected] = useState(false);
 
-  // Standalone phone controls (works directly on GitHub Pages / Nothing Phone 3a with NO laptop!)
+  // Standalone phone controls (works directly on GitHub Pages on any phone with NO laptop!)
   const [localFen, setLocalFen] = useState<string>(START_FEN);
   const [localEngine, setLocalEngine] = useState<EnginePersona>('stockfish');
   const [localPlayerSide, setLocalPlayerSide] = useState<PieceColor>('w');
@@ -133,7 +135,7 @@ export const PhoneArCompanion: React.FC<PhoneArCompanionProps> = ({
     ? (sharedState.gateSublabel ?? 'Live AR moves synced from laptop')
     : localGate.sublabel;
 
-  // Speak discreet move callouts to Bluetooth Ray-Ban Meta glasses straight from phone
+  // Speak discreet move callouts in real Magnus Carlsen voice straight from phone
   useEffect(() => {
     if (!glassesAudioOn || !displayShowArrows) return;
     const topArrow = displayArrows[0];
@@ -141,25 +143,24 @@ export const PhoneArCompanion: React.FC<PhoneArCompanionProps> = ({
     const key = `${localFen}|${topArrow.san}|${displayEngine}`;
     if (key === lastSpokenRef.current) return;
     lastSpokenRef.current = key;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      const phrase = formatGlassesCallout({
-        san: topArrow.san,
-        from: topArrow.from,
-        to: topArrow.to,
-        scoreCp: 0,
-        mate: null,
-        enginePersona: displayEngine,
-        verbosity: 'short',
-      });
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(phrase);
-      utter.rate = 1.02;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // Ignore browser speech restriction
-    }
-  }, [glassesAudioOn, displayShowArrows, displayArrows, localFen, displayEngine]);
+    void speakMagnusMoveReal({
+      san: topArrow.san,
+      toSquare: topArrow.to,
+      category: localAnalysis.magnus.emotion.voiceCategory,
+      preferredClipId: localAnalysis.magnus.emotion.voiceClipId,
+      includeMoveCallout: true,
+      includeReactionClip: false,
+      seed: key,
+    });
+  }, [
+    glassesAudioOn,
+    displayShowArrows,
+    displayArrows,
+    localFen,
+    displayEngine,
+    localAnalysis.magnus.emotion.voiceCategory,
+    localAnalysis.magnus.emotion.voiceClipId,
+  ]);
 
   const captureCurrentFrame = useCallback((quality = 0.72, maxWidth = 720): string | null => {
     const video = videoRef.current;
@@ -246,6 +247,13 @@ export const PhoneArCompanion: React.FC<PhoneArCompanionProps> = ({
     setIsScanning(true);
     setScanMessage('Scanning chessboard...');
     try {
+      if (!isBackendLikelyAvailable(customBackendUrl)) {
+        const localRes = await scanBoardImageLocally(frame, localPlayerSide, 'auto');
+        setLocalFen(localRes.fen);
+        setScanMessage(`Standalone scan: ${localRes.boardAppearance.style} (${localRes.pieceCount} pieces)`);
+        return;
+      }
+
       const res = await fetch(resolveApiUrl('/api/ar-scan-board', customBackendUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -263,10 +271,9 @@ export const PhoneArCompanion: React.FC<PhoneArCompanionProps> = ({
         error?: string;
       };
       if (!res.ok || !data.fen) {
-        setScanMessage(
-          data.error ??
-            'AI camera scan requires a live backend server (see GitHub Host). Standalone AR arrows still work offline.'
-        );
+        const localRes = await scanBoardImageLocally(frame, localPlayerSide, 'auto');
+        setLocalFen(localRes.fen);
+        setScanMessage(`Standalone scan: ${localRes.boardAppearance.style} (${localRes.pieceCount} pieces)`);
         return;
       }
       const nextCorners = data.boardCorners ?? corners;
@@ -289,9 +296,13 @@ export const PhoneArCompanion: React.FC<PhoneArCompanionProps> = ({
         );
       }
     } catch {
-      setScanMessage(
-        'Offline / GitHub Pages static mode — using local Stockfish & Magnus engines on your phone.'
-      );
+      try {
+        const localRes = await scanBoardImageLocally(frame, localPlayerSide, 'auto');
+        setLocalFen(localRes.fen);
+        setScanMessage(`Standalone scan: ${localRes.boardAppearance.style} (${localRes.pieceCount} pieces)`);
+      } catch {
+        setScanMessage('Using on-device Stockfish & Magnus engines on your phone.');
+      }
     } finally {
       setIsScanning(false);
     }

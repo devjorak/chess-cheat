@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Crop, Loader2, Pencil, RefreshCw, Upload, X } from 'lucide-react';
 import { BoardScanResponse } from '../types/chess';
-import { resolveApiUrl } from '../utils/runtimeEnv';
+import { isBackendLikelyAvailable, resolveApiUrl } from '../utils/runtimeEnv';
+import { scanBoardImageLocally } from '../engine/clientBoardScanner';
 
 interface PictureUploadCardProps {
   onScanSuccess: (result: BoardScanResponse) => void;
@@ -195,6 +196,15 @@ export const PictureUploadCard: React.FC<PictureUploadCardProps> = ({
       setScanSummary(null);
 
       try {
+        if (!isBackendLikelyAvailable()) {
+          const localResult = await scanBoardImageLocally(dataUrl, orient, 'auto');
+          setScanSummary(
+            `${localResult.pieceCount} pieces detected locally · Tap Edit Pieces for any 1-click tweak`
+          );
+          onScanSuccess(localResult);
+          return;
+        }
+
         const res = await fetch(resolveApiUrl('/api/scan-board'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -211,6 +221,15 @@ export const PictureUploadCard: React.FC<PictureUploadCardProps> = ({
         };
 
         if (!res.ok || !payload.fen) {
+          // On static GitHub Pages (404/405/503) or missing backend, scan locally in the browser
+          if (res.status === 404 || res.status === 405 || res.status === 503 || res.status >= 500) {
+            const localResult = await scanBoardImageLocally(dataUrl, orient, 'auto');
+            setScanSummary(
+              `${localResult.pieceCount} pieces detected locally · Tap Edit Pieces for any 1-click tweak`
+            );
+            onScanSuccess(localResult);
+            return;
+          }
           setScanError(
             payload.error ?? 'Could not read a chessboard from this picture. Click Crop Board to frame the 8×8 squares.'
           );
@@ -233,7 +252,16 @@ export const PictureUploadCard: React.FC<PictureUploadCardProps> = ({
         );
         onScanSuccess(result);
       } catch {
-        setScanError('Network error while scanning the picture. Please try again.');
+        // Offline / static GitHub Pages fallback: scan the 8x8 board directly in the browser!
+        try {
+          const localResult = await scanBoardImageLocally(dataUrl, orient, 'auto');
+          setScanSummary(
+            `${localResult.pieceCount} pieces detected locally · Tap Edit Pieces for any 1-click tweak`
+          );
+          onScanSuccess(localResult);
+        } catch {
+          setScanError('Could not scan picture locally. Try cropping closely around the 8×8 board.');
+        }
       } finally {
         setIsScanning(false);
       }

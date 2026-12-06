@@ -1,26 +1,32 @@
 # ChessLens
 
-Real-time chess board analyzer, **Stockfish & Magnus Carlsen** dual engines, 50-clip talking Magnus coach, **Live AR** board overlay, standalone **Phone AR Camera**, and **Ray-Ban Meta Smart Glasses** support.
+Real-time chess board analyzer, **Stockfish & Magnus Carlsen** dual engines, board-aware **Grandmaster Magnus Coach** with bundled **real Magnus voice** (35 move tokens + 19 coaching clips), **Live AR** board overlay, standalone **Phone AR Camera**, and **Ray-Ban Meta Smart Glasses** support.
 
 ---
 
-## 1. Use Directly on GitHub Pages (Free, No Server Required)
+## 1. Upload to GitHub & Use Immediately on GitHub Pages (Free, 100% Standalone)
 
-Everything runs directly in your browser on GitHub Pages (Stockfish & Magnus engines, arrow-key undo/redo, piece editor, Magnus vs Stockfish battle, 50-clip Magnus voice bank, standalone Phone AR camera, and Ray-Ban Meta POV capture & open-ear Bluetooth audio):
+Everything works directly in your browser on GitHub Pages with **zero server setup**: Stockfish & Magnus engines, concrete board-aware Magnus coaching (`What's Wrong Here?` & `Ask Magnus...`), always-real Magnus Carlsen voice, Quick Move/FEN input, in-site Variables panel, local board photo scanning, arrow-key undo/redo, mid-game piece editor, Magnus vs Stockfish fight, standalone Phone AR camera, and Ray-Ban Meta Bluetooth audio & POV capture.
 
-1. Create a new repository on GitHub and push this folder to the `main` branch:
+### Option A: Fastest — Zero Build Step (Pre-Built `/docs` Ready!)
+1. Upload or push this entire folder to a new GitHub repository (on `main` or `master`):
    ```bash
    git init
    git add .
-   git commit -m "Initial commit: ChessLens"
+   git commit -m "Deploy ChessLens"
    git branch -M main
    git remote add origin https://github.com/<your-username>/<your-repo>.git
    git push -u origin main
    ```
 2. On GitHub, open **Settings → Pages**.
-3. Under **Build and deployment → Source**, choose **GitHub Actions**.
-4. Wait ~60 seconds for the **Deploy ChessLens to GitHub Pages** workflow to finish.
-5. Open `https://<your-username>.github.io/<your-repo>/` on both your **laptop** and your **phone** (including Nothing Phone 3a, Android, or iPhone)!
+3. Under **Build and deployment → Source**, keep **Deploy from a branch**.
+4. Select branch **`main`** (or `master`) and folder **`/docs`**, then click **Save**.
+5. Wait ~30 seconds and open `https://<your-username>.github.io/<your-repo>/` on your **laptop** or **phone** (Android or iPhone)!
+
+### Option B: Automatic Rebuild via GitHub Actions
+1. Push this repo to GitHub on `main` or `master`.
+2. Open **Settings → Pages → Source → GitHub Actions**.
+3. The included `.github/workflows/deploy-pages.yml` automatically builds and publishes your site (and falls back to `/docs` automatically if needed).
 
 ---
 

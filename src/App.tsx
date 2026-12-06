@@ -15,8 +15,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { BoardEditorPiece, BoardScanResponse, HistoryMove, PieceColor } from './types/chess';
-import { moveToUci, parseUserMove } from './engine/chessEngine';
-import { setSquarePieceOnFen, toggleFenTurn } from './engine/fenParser';
+import { formatEvalScore, moveToUci, parseUserMove } from './engine/chessEngine';
+import { normalizeAndValidateFen, setSquarePieceOnFen, toggleFenTurn } from './engine/fenParser';
+import { ArTriggerMode } from './engine/arTurnTracker';
 import {
   DualTurnAnalysis,
   applyHistoryNavigation,
@@ -39,7 +40,13 @@ import { BattlePace, EngineBattlePanel } from './components/EngineBattlePanel';
 import { ArInputSource, LiveArView } from './components/LiveArView';
 import { PhoneArCompanion } from './components/PhoneArCompanion';
 import { GitHubHostView } from './components/GitHubHostView';
+import { QuickSetupBar } from './components/QuickSetupBar';
 import { getSavedBackendUrl, validateBackendServerUrl } from './utils/runtimeEnv';
+import {
+  MagnusVoiceSettings,
+  loadMagnusVoiceSettings,
+  saveMagnusVoiceSettings,
+} from './utils/magnusVoiceSynth';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const DARK_MODE_KEY = 'chesslens_dark_mode_v1';
@@ -108,6 +115,10 @@ export default function App() {
   const [hoveredEngineLine, setHoveredEngineLine] = useState<number | null>(null);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(readDarkMode);
   const [magnusEnabled, setMagnusEnabled] = useState<boolean>(readMagnusEnabled);
+  const [boardTriggerMode, setBoardTriggerMode] = useState<ArTriggerMode>('both_turns');
+  const [voiceSettings, setVoiceSettings] = useState<MagnusVoiceSettings>(() =>
+    loadMagnusVoiceSettings()
+  );
 
   // Mid-game Piece Editor state
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
@@ -324,6 +335,41 @@ export default function App() {
           parsed.promotion as 'q' | 'r' | 'b' | 'n' | undefined
         );
       }
+    },
+    [currentFen, handleBoardMove]
+  );
+
+  const handleSubmitMoveOrFen = useCallback(
+    (raw: string): { ok: boolean; error?: string } => {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: false, error: 'Enter a move or FEN.' };
+
+      // Check if it looks like a FEN string (contains slashes for ranks)
+      if (trimmed.includes('/')) {
+        const fenRes = normalizeAndValidateFen(trimmed);
+        if (!fenRes.valid || !fenRes.fen) {
+          return { ok: false, error: fenRes.error ?? 'Invalid FEN position.' };
+        }
+        setIsBattleRunning(false);
+        setIsEditMode(false);
+        setBaseFen(fenRes.fen);
+        setHistory([]);
+        setCurrentPly(0);
+        setMoveTriggerId((n) => n + 1);
+        return { ok: true };
+      }
+
+      // Otherwise parse as SAN or UCI chess move (e.g. e4, Nf3, O-O, e2e4)
+      const parsed = parseUserMove(currentFen, trimmed);
+      if (!parsed.valid || !parsed.from || !parsed.to) {
+        return { ok: false, error: parsed.error ?? `Illegal move "${trimmed}" for current position.` };
+      }
+      const next = handleBoardMove(
+        parsed.from,
+        parsed.to,
+        parsed.promotion as 'q' | 'r' | 'b' | 'n' | undefined
+      );
+      return next ? { ok: true } : { ok: false, error: 'Could not apply move.' };
     },
     [currentFen, handleBoardMove]
   );
@@ -797,7 +843,11 @@ export default function App() {
                 fen={currentFen}
                 orientation={orientation}
                 lastMove={lastMove}
-                engineLines={activeAnalysis.current.lines}
+                engineLines={
+                  boardTriggerMode === 'both_turns' || isYourTurn
+                    ? activeAnalysis.current.lines
+                    : []
+                }
                 hoveredEngineLine={hoveredEngineLine}
                 onMove={handleBoardMove}
                 isEditMode={isEditMode}
@@ -897,6 +947,33 @@ export default function App() {
                 <span>← → keys</span>
               </div>
             </div>
+
+            {/* Instant Move / FEN Input + Site Variables Bar (100% Standalone on GitHub Pages) */}
+            <QuickSetupBar
+              playerSide={playerSide}
+              onPlayerSideChange={handlePlayerSideChange}
+              enginePersona={enginePersona}
+              onEnginePersonaChange={setEnginePersona}
+              triggerMode={boardTriggerMode}
+              onTriggerModeChange={setBoardTriggerMode}
+              magnusEnabled={magnusEnabled}
+              onToggleMagnusEnabled={() => setMagnusEnabled((v) => !v)}
+              voiceSettings={voiceSettings}
+              onVoiceSettingsChange={(next) => setVoiceSettings(saveMagnusVoiceSettings(next))}
+              topMoveLabel={
+                topLine
+                  ? `${topLine.bestSan} (${formatEvalScore(topLine.scoreCp, topLine.mate)})`
+                  : null
+              }
+              topMoveUci={topLine ? `${topLine.bestFrom}${topLine.bestTo}` : null}
+              shouldShowBestMove={boardTriggerMode === 'both_turns' || isYourTurn}
+              onPlayBestMove={() => {
+                if (topLine) {
+                  handlePlayMoveUci(`${topLine.bestFrom}${topLine.bestTo}`);
+                }
+              }}
+              onSubmitMoveOrFen={handleSubmitMoveOrFen}
+            />
           </section>
 
           {/* Right Column: Picture Scanner + Engines + Talking AI Magnus + Magnus vs Stockfish + Moves */}
@@ -940,10 +1017,14 @@ export default function App() {
                   playerSide={playerSide}
                   opening={opening}
                   magnusAnalysis={magnusAnalysis}
+                  recommendedMove={
+                    topLine ? { san: topLine.bestSan, to: topLine.bestTo } : null
+                  }
                   moveTriggerId={moveTriggerId}
                   battleReaction={battleReaction}
                   magnusEnabled={magnusEnabled}
                   onToggleMagnusEnabled={() => setMagnusEnabled((v) => !v)}
+                  voiceSettings={voiceSettings}
                 />
               }
               battleSlot={

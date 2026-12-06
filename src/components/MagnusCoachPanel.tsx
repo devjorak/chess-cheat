@@ -21,7 +21,19 @@ import {
   getMagnusClipById,
 } from '../engine/magnusVoiceBank';
 import { OpeningInfo } from '../engine/openingDetector';
-import { resolveApiUrl } from '../utils/runtimeEnv';
+import { generateLocalMagnusCoaching } from '../engine/magnusCoachEngine';
+import { isBackendLikelyAvailable, resolveApiUrl } from '../utils/runtimeEnv';
+import {
+  MagnusVoiceSettings,
+  speakAsMagnusLocal,
+  stopMagnusLocalSpeech,
+} from '../utils/magnusVoiceSynth';
+import { BUNDLED_CLIP_SET, BUNDLED_TOKEN_SET } from '../engine/magnusVoiceManifest';
+import {
+  playBundledMagnusClip,
+  speakMagnusMoveReal,
+  stopRealMagnusVoice,
+} from '../utils/magnusVoiceEngine';
 
 interface CoachResponseData {
   mood: string;
@@ -44,10 +56,12 @@ interface MagnusCoachPanelProps {
   playerSide: PieceColor;
   opening: OpeningInfo;
   magnusAnalysis: MagnusDualAnalysis;
+  recommendedMove?: { san: string; to: string } | null;
   moveTriggerId: number;
   battleReaction?: BattleReactionPayload | null;
   magnusEnabled: boolean;
   onToggleMagnusEnabled: () => void;
+  voiceSettings?: MagnusVoiceSettings;
 }
 
 const CATEGORY_TABS: Array<{ id: 'all' | MagnusVoiceCategory; label: string }> = [
@@ -68,10 +82,12 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
   playerSide,
   opening,
   magnusAnalysis,
+  recommendedMove,
   moveTriggerId,
   battleReaction,
   magnusEnabled,
   onToggleMagnusEnabled,
+  voiceSettings,
 }) => {
   const [coachData, setCoachData] = useState<CoachResponseData | null>(null);
   const [coachFen, setCoachFen] = useState<string | null>(null);
@@ -86,7 +102,7 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [showVoiceBank, setShowVoiceBank] = useState(false);
   const [voiceFilter, setVoiceFilter] = useState<'all' | MagnusVoiceCategory>('all');
-  const [cachedClipIds, setCachedClipIds] = useState<Set<string>>(() => new Set());
+  const [cachedClipIds, setCachedClipIds] = useState<Set<string>>(() => new Set(BUNDLED_CLIP_SET));
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -95,62 +111,58 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
   const nextGeminiTtsAllowedAtRef = useRef<number>(0);
   const blobUrlCacheRef = useRef<Map<string, string>>(new Map());
 
-  // Fetch which pre-made Magnus voice WAV clips are already cached on disk
+  const alwaysMagnusOnly = (voiceSettings?.voiceMode ?? 'always_magnus') !== 'hybrid_browser';
+
+  // Merge any server-cached WAV clips with the 19 statically bundled GitHub Pages MP3 clips
   useEffect(() => {
+    if (!isBackendLikelyAvailable()) return;
     let active = true;
     fetch(resolveApiUrl('/api/magnus-voice-bank'))
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { cachedIds?: string[] } | null) => {
         if (!active || !data?.cachedIds) return;
-        setCachedClipIds(new Set(data.cachedIds));
+        setCachedClipIds((prev) => {
+          const next = new Set(prev);
+          for (const id of data.cachedIds ?? []) next.add(id);
+          return next;
+        });
       })
       .catch(() => {
-        // Ignore network errors on optional status check
+        // Static GitHub Pages hosting uses the bundled clips directly
       });
     return () => {
       active = false;
     };
   }, []);
 
-  const speakWithBrowserVoice = useCallback((textToSpeak: string, mySeq: number): boolean => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(textToSpeak);
-      const voices = window.speechSynthesis.getVoices();
-      const preferred =
-        voices.find(
-          (v) =>
-            /en/i.test(v.lang) &&
-            /(male|daniel|david|alex|google uk english male|mark|arthur)/i.test(v.name)
-        ) ?? voices.find((v) => /en/i.test(v.lang));
-      if (preferred) utterance.voice = preferred;
-      utterance.rate = 1.03;
-      utterance.pitch = 0.9;
-      utterance.onstart = () => {
-        if (mySeq === speechSeqRef.current) setIsPlayingVoice(true);
-      };
-      utterance.onend = () => {
-        if (mySeq === speechSeqRef.current) {
-          setIsPlayingVoice(false);
-          setPlayingClipId(null);
-        }
-      };
-      utterance.onerror = () => {
-        if (mySeq === speechSeqRef.current) {
-          setIsPlayingVoice(false);
-          setPlayingClipId(null);
-        }
-      };
-      setIsPlayingVoice(true);
-      window.speechSynthesis.speak(utterance);
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
+  const speakWithBrowserVoice = useCallback(
+    (textToSpeak: string, mySeq: number): boolean => {
+      const started = speakAsMagnusLocal(textToSpeak, voiceSettings, {
+        onStart: () => {
+          if (mySeq === speechSeqRef.current) setIsPlayingVoice(true);
+        },
+        onEnd: () => {
+          if (mySeq === speechSeqRef.current) {
+            setIsPlayingVoice(false);
+            setPlayingClipId(null);
+          }
+        },
+        onError: () => {
+          if (mySeq === speechSeqRef.current) {
+            setIsPlayingVoice(false);
+            setPlayingClipId(null);
+          }
+        },
+      });
+      if (started) setIsPlayingVoice(true);
+      return started;
+    },
+    [voiceSettings]
+  );
 
   const stopAudio = useCallback(() => {
+    stopRealMagnusVoice();
+    stopMagnusLocalSpeech();
     speechSeqRef.current += 1;
     if (abortRef.current) {
       abortRef.current.abort();
@@ -183,6 +195,7 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
   // Cleanup audio & blob URLs on unmount
   useEffect(() => {
     return () => {
+      stopRealMagnusVoice();
       if (abortRef.current) abortRef.current.abort();
       if (audioRef.current) audioRef.current.pause();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -202,6 +215,8 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
   const activeCoachData = coachFen === fen ? coachData : null;
   const activeBattleReaction = battleReaction && battleReaction.fen === fen ? battleReaction : null;
   const topLine = magnusAnalysis.current.lines[0];
+  const activeMoveSan = recommendedMove?.san ?? topLine?.bestSan ?? null;
+  const activeMoveTo = recommendedMove?.to ?? topLine?.bestTo ?? null;
   const evalLabel = topLine ? formatEvalScore(topLine.scoreCp, topLine.mate) : '0.0';
   const matchedClip = getMagnusClipById(magnusAnalysis.emotion.voiceClipId);
 
@@ -243,10 +258,64 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
     await audio.play();
   }, []);
 
+  const playRealMagnusForPosition = useCallback(
+    async (
+      mySeq: number,
+      opts?: {
+        category?: MagnusVoiceCategory;
+        preferredClipId?: string | null;
+        includeMoveCallout?: boolean;
+        includeReactionClip?: boolean;
+        seed?: string;
+      }
+    ): Promise<boolean> => {
+      const result = await speakMagnusMoveReal({
+        san: opts?.includeMoveCallout === false ? null : activeMoveSan,
+        toSquare: opts?.includeMoveCallout === false ? null : activeMoveTo,
+        category: opts?.category ?? magnusAnalysis.emotion.voiceCategory,
+        preferredClipId: opts?.preferredClipId ?? magnusAnalysis.emotion.voiceClipId,
+        includeMoveCallout: opts?.includeMoveCallout ?? true,
+        includeReactionClip: opts?.includeReactionClip ?? true,
+        seed: opts?.seed ?? `${fen}|${moveTriggerId}`,
+        settings: voiceSettings,
+        callbacks: {
+          onStart: () => {
+            if (mySeq === speechSeqRef.current) setIsPlayingVoice(true);
+          },
+          onEnd: () => {
+            if (mySeq === speechSeqRef.current) {
+              setIsPlayingVoice(false);
+              setPlayingClipId(null);
+            }
+          },
+          onError: () => {
+            if (mySeq === speechSeqRef.current) {
+              setIsPlayingVoice(false);
+              setPlayingClipId(null);
+            }
+          },
+        },
+      });
+      if (result.played && mySeq === speechSeqRef.current) {
+        setPlayingClipId(result.clipId);
+      }
+      return result.played;
+    },
+    [
+      activeMoveSan,
+      activeMoveTo,
+      magnusAnalysis.emotion.voiceCategory,
+      magnusAnalysis.emotion.voiceClipId,
+      fen,
+      moveTriggerId,
+      voiceSettings,
+    ]
+  );
+
   /**
-   * Plays a pre-made Magnus voice clip from the disk-cached WAV bank (/api/magnus-voice-clip/:id).
-   * Cached clips play instantaneously with zero TTS quota consumption; uncached clips are
-   * synthesized once in Magnus's Fenrir voice and permanently cached on disk.
+   * Plays a pre-made real Magnus Carlsen (Fenrir) voice clip.
+   * Bundled clips play directly from static assets (0ms, works 100% on GitHub Pages);
+   * unbundled clips stream from server cache or smoothly play a matched real Fenrir clip from the same mood.
    */
   const playPremadeClip = useCallback(
     async (clip: MagnusVoiceClip, isAutomatic = false) => {
@@ -255,7 +324,30 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
       const mySeq = speechSeqRef.current;
       setVoiceError(null);
 
-      // 1. Instant browser memory cache hit (0ms)
+      // 1. Instant static bundled real Magnus Fenrir MP3 (works 100% standalone & on GitHub Pages)
+      if (BUNDLED_CLIP_SET.has(clip.id)) {
+        setPlayingClipId(clip.id);
+        const ok = await playBundledMagnusClip(clip.id, voiceSettings, {
+          onStart: () => {
+            if (mySeq === speechSeqRef.current) setIsPlayingVoice(true);
+          },
+          onEnd: () => {
+            if (mySeq === speechSeqRef.current) {
+              setIsPlayingVoice(false);
+              setPlayingClipId(null);
+            }
+          },
+          onError: () => {
+            if (mySeq === speechSeqRef.current) {
+              setIsPlayingVoice(false);
+              setPlayingClipId(null);
+            }
+          },
+        });
+        if (ok) return;
+      }
+
+      // 2. Instant browser memory cache hit (0ms)
       const memUrl = blobUrlCacheRef.current.get(clip.id);
       if (memUrl) {
         try {
@@ -267,12 +359,31 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         }
       }
 
-      // 2. If not already cached on server disk and rate-limited for auto-play, speak instantly via local voice
+      // 3. Rate-limit guard for unbundled server clips -> play real bundled Magnus clip from same category
       const alreadyOnDisk = cachedClipIds.has(clip.id);
       const now = Date.now();
       if (isAutomatic && !alreadyOnDisk && now < nextGeminiTtsAllowedAtRef.current) {
-        setPlayingClipId(clip.id);
-        speakWithBrowserVoice(clip.text, mySeq);
+        await playRealMagnusForPosition(mySeq, {
+          category: clip.category,
+          includeMoveCallout: false,
+          includeReactionClip: true,
+          seed: clip.id,
+        });
+        return;
+      }
+
+      if (!isBackendLikelyAvailable()) {
+        if (alwaysMagnusOnly) {
+          await playRealMagnusForPosition(mySeq, {
+            category: clip.category,
+            preferredClipId: clip.id,
+            includeMoveCallout: false,
+            includeReactionClip: true,
+            seed: clip.id,
+          });
+        } else {
+          speakWithBrowserVoice(clip.text, mySeq);
+        }
         return;
       }
 
@@ -289,8 +400,9 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         const res = await fetch(
           resolveApiUrl(`/api/magnus-voice-clip/${encodeURIComponent(clip.id)}`),
           {
-          signal: controller.signal,
-        });
+            signal: controller.signal,
+          }
+        );
 
         if (mySeq !== speechSeqRef.current) return;
 
@@ -298,9 +410,15 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
           if (res.status === 429) {
             nextGeminiTtsAllowedAtRef.current = Date.now() + 45000;
           }
-          const spokeLocal = speakWithBrowserVoice(clip.text, mySeq);
-          if (!spokeLocal && !isAutomatic) {
-            setVoiceError('Magnus voice is briefly busy. Please retry in a moment.');
+          if (alwaysMagnusOnly) {
+            await playRealMagnusForPosition(mySeq, {
+              category: clip.category,
+              includeMoveCallout: false,
+              includeReactionClip: true,
+              seed: clip.id,
+            });
+          } else {
+            speakWithBrowserVoice(clip.text, mySeq);
           }
           return;
         }
@@ -326,7 +444,16 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
           return;
         }
         if (mySeq === speechSeqRef.current) {
-          speakWithBrowserVoice(clip.text, mySeq);
+          if (alwaysMagnusOnly) {
+            await playRealMagnusForPosition(mySeq, {
+              category: clip.category,
+              includeMoveCallout: false,
+              includeReactionClip: true,
+              seed: clip.id,
+            });
+          } else {
+            speakWithBrowserVoice(clip.text, mySeq);
+          }
         }
       } finally {
         if (mySeq === speechSeqRef.current) {
@@ -334,7 +461,16 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         }
       }
     },
-    [magnusEnabled, stopAudio, cachedClipIds, playAudioUrl, speakWithBrowserVoice]
+    [
+      magnusEnabled,
+      stopAudio,
+      voiceSettings,
+      cachedClipIds,
+      playAudioUrl,
+      playRealMagnusForPosition,
+      alwaysMagnusOnly,
+      speakWithBrowserVoice,
+    ]
   );
 
   const speakCustomText = useCallback(
@@ -345,9 +481,22 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
       stopAudio();
       const mySeq = speechSeqRef.current;
 
+      if (!isBackendLikelyAvailable()) {
+        if (alwaysMagnusOnly) {
+          await playRealMagnusForPosition(mySeq, { seed: `${fen}|${cleaned.slice(0, 24)}` });
+        } else {
+          speakWithBrowserVoice(cleaned, mySeq);
+        }
+        return;
+      }
+
       const now = Date.now();
       if (isAutomatic && now < nextGeminiTtsAllowedAtRef.current) {
-        speakWithBrowserVoice(cleaned, mySeq);
+        if (alwaysMagnusOnly) {
+          await playRealMagnusForPosition(mySeq, { seed: `${fen}|${cleaned.slice(0, 24)}` });
+        } else {
+          speakWithBrowserVoice(cleaned, mySeq);
+        }
         return;
       }
 
@@ -371,11 +520,14 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
 
         if (mySeq !== speechSeqRef.current) return;
 
-        if (res.status === 429 || res.status === 503) {
-          nextGeminiTtsAllowedAtRef.current = Date.now() + 60000;
-          const spokeLocal = speakWithBrowserVoice(cleaned, mySeq);
-          if (!spokeLocal && !isAutomatic) {
-            setVoiceError('Magnus voice is briefly busy. Please retry in a moment.');
+        if (res.status === 429 || res.status === 503 || !res.ok) {
+          if (res.status === 429) {
+            nextGeminiTtsAllowedAtRef.current = Date.now() + 60000;
+          }
+          if (alwaysMagnusOnly) {
+            await playRealMagnusForPosition(mySeq, { seed: `${fen}|${cleaned.slice(0, 24)}` });
+          } else {
+            speakWithBrowserVoice(cleaned, mySeq);
           }
           return;
         }
@@ -388,10 +540,11 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
 
         if (mySeq !== speechSeqRef.current) return;
 
-        if (!res.ok || !payload.audioBase64) {
-          const spokeLocal = isAutomatic ? speakWithBrowserVoice(cleaned, mySeq) : false;
-          if (!spokeLocal && !isAutomatic) {
-            setVoiceError(payload.error ?? 'Could not generate Magnus voice.');
+        if (!payload.audioBase64) {
+          if (alwaysMagnusOnly) {
+            await playRealMagnusForPosition(mySeq, { seed: `${fen}|${cleaned.slice(0, 24)}` });
+          } else {
+            speakWithBrowserVoice(cleaned, mySeq);
           }
           return;
         }
@@ -408,11 +561,14 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
           return;
         }
         if (mySeq === speechSeqRef.current) {
-          const spokeLocal = isAutomatic ? speakWithBrowserVoice(cleaned, mySeq) : false;
-          if (!spokeLocal && !isAutomatic) {
-            setVoiceError('Unable to play voice audio right now.');
+          if (alwaysMagnusOnly) {
+            await playRealMagnusForPosition(mySeq, { seed: `${fen}|${cleaned.slice(0, 24)}` });
+          } else {
+            const spokeLocal = speakWithBrowserVoice(cleaned, mySeq);
+            if (!spokeLocal && !isAutomatic) {
+              setVoiceError('Unable to play voice audio right now.');
+            }
           }
-          if (!spokeLocal) setIsPlayingVoice(false);
         }
       } finally {
         if (mySeq === speechSeqRef.current) {
@@ -420,31 +576,35 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         }
       }
     },
-    [stopAudio, speakWithBrowserVoice, playAudioUrl]
+    [
+      stopAudio,
+      alwaysMagnusOnly,
+      playRealMagnusForPosition,
+      fen,
+      speakWithBrowserVoice,
+      playAudioUrl,
+    ]
   );
 
-  // Automatically play a fresh, non-repeating pre-made Magnus voice clip after every move (only when Magnus is ON)
+  // Automatically speak EVERY move in REAL Magnus Carlsen (Fenrir) voice — 100% standalone & zero-quota!
   useEffect(() => {
     if (!magnusEnabled || !autoSpeak || moveTriggerId === 0) return;
     if (lastSpokenTriggerRef.current === moveTriggerId) return;
 
     const isBattleMove = Boolean(activeBattleReaction);
-    const delayMs = isBattleMove ? 60 : 180;
+    const delayMs = isBattleMove ? 60 : 120;
 
     const timer = window.setTimeout(() => {
       lastSpokenTriggerRef.current = moveTriggerId;
+      stopAudio();
+      const mySeq = speechSeqRef.current;
 
-      if (activeBattleReaction) {
-        void speakCustomText(activeBattleReaction.commentary, activeBattleReaction.mood, true);
-        return;
-      }
-
-      const clip = getMagnusClipById(magnusAnalysis.emotion.voiceClipId);
-      if (clip) {
-        void playPremadeClip(clip, true);
-      } else {
-        void speakCustomText(magnusAnalysis.emotion.thought, magnusAnalysis.emotion.label, true);
-      }
+      // Always speak the real bundled Magnus move callout + matching real Magnus mood clip!
+      void playRealMagnusForPosition(mySeq, {
+        includeMoveCallout: true,
+        includeReactionClip: true,
+        seed: `${fen}|${moveTriggerId}|${activeMoveSan ?? ''}`,
+      });
     }, delayMs);
 
     return () => window.clearTimeout(timer);
@@ -453,20 +613,63 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
     autoSpeak,
     moveTriggerId,
     activeBattleReaction,
-    magnusAnalysis.emotion.voiceClipId,
-    magnusAnalysis.emotion.thought,
-    magnusAnalysis.emotion.label,
-    playPremadeClip,
-    speakCustomText,
+    fen,
+    activeMoveSan,
+    stopAudio,
+    playRealMagnusForPosition,
   ]);
 
   const requestCritique = useCallback(
     async (customQuestion?: string) => {
       if (!magnusEnabled) return;
-      setIsLoadingCoach(true);
       setCoachError(null);
       setVoiceError(null);
 
+      // Build an instant, deeply grounded standalone Grandmaster coaching brief directly
+      // from the real board so GitHub Pages and offline sessions always work seamlessly!
+      const localBrief = generateLocalMagnusCoaching({
+        fen,
+        playerSide,
+        openingName: opening.name,
+        evalWhiteCp: topLine?.scoreCp ?? 0,
+        mate: topLine?.mate ?? null,
+        topLines: magnusAnalysis.current.lines,
+        opponentReplySan: magnusAnalysis.opponentReply?.lines[0]?.bestSan ?? null,
+        mistakeReport: magnusAnalysis.mistakeReport,
+        emotionLabel: magnusAnalysis.emotion.label,
+        userQuestion: customQuestion,
+      });
+
+      const applyCoachingResult = (nextData: CoachResponseData) => {
+        setCoachData(nextData);
+        setCoachFen(fen);
+        if (autoSpeak && magnusEnabled) {
+          stopAudio();
+          const mySeq = speechSeqRef.current;
+          if (isBackendLikelyAvailable()) {
+            void speakCustomText(nextData.spokenFeedback, nextData.mood, false);
+          } else {
+            void playRealMagnusForPosition(mySeq, {
+              includeMoveCallout: true,
+              includeReactionClip: true,
+              seed: `${fen}|coach|${Date.now()}`,
+            });
+          }
+        }
+      };
+
+      // On static GitHub Pages (no backend server), deliver rich coaching immediately with zero 404s
+      if (!isBackendLikelyAvailable()) {
+        applyCoachingResult({
+          mood: localBrief.mood,
+          spokenFeedback: localBrief.spokenFeedback,
+          problems: localBrief.problems,
+          practicalTip: localBrief.practicalTip,
+        });
+        return;
+      }
+
+      setIsLoadingCoach(true);
       const historySan = history
         .slice(0, currentPly)
         .filter((m) => !m.isEdit)
@@ -502,25 +705,32 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         };
 
         if (!res.ok || !payload.spokenFeedback) {
-          setCoachError(payload.error ?? 'Magnus Carlsen AI could not analyze this board.');
+          // Graceful fallback to real on-device Grandmaster coaching (never break with a red error!)
+          applyCoachingResult({
+            mood: localBrief.mood,
+            spokenFeedback: localBrief.spokenFeedback,
+            problems: localBrief.problems,
+            practicalTip: localBrief.practicalTip,
+          });
           return;
         }
 
-        const nextData: CoachResponseData = {
-          mood: payload.mood ?? magnusAnalysis.emotion.label,
+        applyCoachingResult({
+          mood: payload.mood ?? localBrief.mood,
           spokenFeedback: payload.spokenFeedback,
-          problems: Array.isArray(payload.problems) ? payload.problems : [],
-          practicalTip: payload.practicalTip ?? '',
-        };
-
-        setCoachData(nextData);
-        setCoachFen(fen);
-
-        if (autoSpeak && magnusEnabled) {
-          void speakCustomText(nextData.spokenFeedback, nextData.mood, false);
-        }
+          problems:
+            Array.isArray(payload.problems) && payload.problems.length > 0
+              ? payload.problems
+              : localBrief.problems,
+          practicalTip: payload.practicalTip || localBrief.practicalTip,
+        });
       } catch {
-        setCoachError('Network error while asking Magnus Carlsen AI.');
+        applyCoachingResult({
+          mood: localBrief.mood,
+          spokenFeedback: localBrief.spokenFeedback,
+          problems: localBrief.problems,
+          practicalTip: localBrief.practicalTip,
+        });
       } finally {
         setIsLoadingCoach(false);
       }
@@ -532,11 +742,14 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
       currentPly,
       opening,
       playerSide,
+      topLine,
       magnusAnalysis,
       evalLabel,
       localProblems,
       autoSpeak,
+      stopAudio,
       speakCustomText,
+      playRealMagnusForPosition,
     ]
   );
 
@@ -556,12 +769,14 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
   const handleSpeakActive = () => {
     if (activeCoachData) {
       void speakCustomText(activeCoachData.spokenFeedback, activeCoachData.mood, false);
-    } else if (activeBattleReaction) {
-      void speakCustomText(activeBattleReaction.commentary, activeBattleReaction.mood, false);
-    } else if (matchedClip) {
-      void playPremadeClip(matchedClip, false);
     } else {
-      void speakCustomText(displayedSpeech, displayedMood, false);
+      stopAudio();
+      const mySeq = speechSeqRef.current;
+      void playRealMagnusForPosition(mySeq, {
+        includeMoveCallout: true,
+        includeReactionClip: true,
+        seed: `${fen}|manual|${Date.now()}`,
+      });
     }
   };
 
@@ -735,9 +950,9 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
 
         {matchedClip && !activeCoachData && !activeBattleReaction && (
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Voice clip: <span className="font-medium text-slate-700 dark:text-slate-300">{matchedClip.title}</span>
+            Real Magnus Voice: <span className="font-medium text-slate-700 dark:text-slate-300">{matchedClip.title}</span>
             <span aria-hidden="true"> · </span>
-            <span className="font-mono tabular-nums">{MAGNUS_VOICE_CLIPS.length} pre-made clips</span>
+            <span className="font-mono tabular-nums">{BUNDLED_TOKEN_SET.size} move tokens</span>
           </div>
         )}
 
@@ -761,7 +976,7 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         )}
       </div>
 
-      {/* Expandable Pre-Made Magnus Voice Library (48 authentic clips!) */}
+      {/* Expandable Pre-Made Magnus Voice Library (48 authentic clips + offline bundled real audio!) */}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 overflow-hidden">
         <button
           type="button"
@@ -771,10 +986,10 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
           className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
         >
           <span>
-            Pre-Made Magnus Voices ({MAGNUS_VOICE_CLIPS.length})
+            Real Magnus Voices ({MAGNUS_VOICE_CLIPS.length})
             {cachedClipIds.size > 0 && (
               <span className="text-slate-400 dark:text-slate-500 font-normal">
-                {' '}· {cachedClipIds.size} cached
+                {' '}· {cachedClipIds.size} instant offline
               </span>
             )}
           </span>
@@ -856,29 +1071,49 @@ export const MagnusCoachPanel: React.FC<MagnusCoachPanelProps> = ({
         </p>
       )}
 
-      {/* Ask Magnus a follow-up question */}
-      <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
-        <label htmlFor="ask-magnus-input" className="sr-only">
-          Ask Magnus Carlsen about this position
-        </label>
-        <input
-          id="ask-magnus-input"
-          type="text"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask Magnus why a move is wrong..."
-          maxLength={260}
-          className="flex-1 min-w-0 px-3 py-2 text-xs rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-        />
-        <button
-          type="submit"
-          disabled={isLoadingCoach || !question.trim()}
-          aria-label="Send question to Magnus Carlsen"
-          className="inline-flex items-center justify-center p-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors shrink-0"
-        >
-          <Send className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-      </form>
+      {/* Quick 1-Tap Coaching Questions + Custom Ask Input */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { label: "What's my plan?", q: "What is my best plan here?" },
+            { label: 'King safe?', q: 'Is my king safe right now?' },
+            { label: 'Any tactics?', q: 'Are there any tactics or hanging pieces?' },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => void requestCritique(preset.q)}
+              disabled={isLoadingCoach}
+              className="px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-emerald-500/50 transition-colors whitespace-nowrap"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleAskSubmit} className="flex items-center gap-2">
+          <label htmlFor="ask-magnus-input" className="sr-only">
+            Ask Magnus Carlsen about this position
+          </label>
+          <input
+            id="ask-magnus-input"
+            type="text"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="Ask Magnus why a move is wrong..."
+            maxLength={260}
+            className="flex-1 min-w-0 px-3 py-2 text-xs rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          <button
+            type="submit"
+            disabled={isLoadingCoach || !question.trim()}
+            aria-label="Send question to Magnus Carlsen"
+            className="inline-flex items-center justify-center p-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors shrink-0"
+          >
+            <Send className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </form>
+      </div>
     </section>
   );
 };

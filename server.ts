@@ -557,6 +557,56 @@ async function startServer() {
     }
   });
 
+  const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+
+  async function synthesizeFenrirWav(
+    ttsAi: GoogleGenAI,
+    text: string,
+    voiceStyle: string
+  ): Promise<Buffer> {
+    let lastErr: unknown = null;
+    for (const model of TTS_MODELS) {
+      try {
+        const response = await ttsAi.models.generateContent({
+          model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text,
+                  speechMetadata: {
+                    style: voiceStyle,
+                  },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Fenrir' },
+              },
+            },
+          },
+        });
+
+        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          return Buffer.from(base64Audio, 'base64');
+        }
+        lastErr = new Error('Voice model returned no audio data.');
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableGeminiError(err)) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr ?? new Error('Voice generation failed.');
+  }
+
   app.post('/api/magnus-speak', async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const text = cleanShortString(body.text, 700);
@@ -565,6 +615,27 @@ async function startServer() {
     if (!text) {
       res.status(400).json({ error: 'Text is required for Magnus voice playback.' });
       return;
+    }
+
+    const cacheHash = crypto
+      .createHash('sha256')
+      .update(`fenrir|${emotion.toLowerCase()}|${text}`)
+      .digest('hex')
+      .slice(0, 24);
+    const cachedFilePath = path.resolve(VOICE_CACHE_DIR, `phrase_${cacheHash}.wav`);
+
+    try {
+      const cached = await fs.readFile(cachedFilePath);
+      if (cached.length > 44) {
+        res.json({
+          audioBase64: cached.toString('base64'),
+          mimeType: 'audio/wav',
+          cached: true,
+        });
+        return;
+      }
+    } catch {
+      // Cache miss
     }
 
     const ttsAi = getGeminiTtsClient();
@@ -581,39 +652,18 @@ async function startServer() {
       : 'Calm, dryly confident Scandinavian male chess grandmaster with natural human pacing';
 
     try {
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text,
-                speechMetadata: {
-                  style: voiceStyle,
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Fenrir' },
-            },
-          },
-        },
-      });
-
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!base64Audio) {
-        res.status(502).json({ error: 'Voice model returned no audio data. Please retry.' });
-        return;
+      const wavBuffer = await synthesizeFenrirWav(ttsAi, text, voiceStyle);
+      try {
+        await fs.mkdir(VOICE_CACHE_DIR, { recursive: true });
+        const tmpPath = `${cachedFilePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+        await fs.writeFile(tmpPath, wavBuffer);
+        await fs.rename(tmpPath, cachedFilePath);
+      } catch {
+        // Ignore disk cache write errors
       }
 
       res.json({
-        audioBase64: base64Audio,
+        audioBase64: wavBuffer.toString('base64'),
         mimeType: 'audio/wav',
       });
     } catch (err) {
@@ -698,34 +748,7 @@ async function startServer() {
       if (!pending) {
         pending = (async () => {
           const voiceStyle = `Calm, candid Norwegian male chess grandmaster sounding ${clip.emotion.toLowerCase()}, crisp natural pacing`;
-          const response = await ttsAi.models.generateContent({
-            model: 'gemini-3.8-flash-lite-tts',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: clip.text,
-                    speechMetadata: { style: voiceStyle },
-                  },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Fenrir' },
-                },
-              },
-            },
-          });
-
-          const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (!base64Audio) {
-            throw new Error('Voice model returned no audio data.');
-          }
-          const wavBuffer = Buffer.from(base64Audio, 'base64');
+          const wavBuffer = await synthesizeFenrirWav(ttsAi, clip.text, voiceStyle);
           await fs.mkdir(VOICE_CACHE_DIR, { recursive: true });
           const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
           await fs.writeFile(tmpPath, wavBuffer);

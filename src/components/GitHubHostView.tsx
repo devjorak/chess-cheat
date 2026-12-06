@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   getSavedBackendUrl,
+  isBackendLikelyAvailable,
   isStaticGitHubPagesHost,
   resolveApiUrl,
   saveBackendUrl,
@@ -62,6 +63,16 @@ export const GitHubHostView: React.FC<GitHubHostViewProps> = ({
     typeof window !== 'undefined' && isStaticGitHubPagesHost(window.location.hostname);
 
   const probeBackend = useCallback(async (targetBackendUrl: string) => {
+    if (!isBackendLikelyAvailable(targetBackendUrl)) {
+      setHealth({
+        status: 'static',
+        visionConfigured: false,
+        glassesBridge: false,
+        checkedTarget: targetBackendUrl || 'GitHub Pages static bundle',
+      });
+      return;
+    }
+
     setHealth((prev) => ({
       ...prev,
       status: 'checking',
@@ -146,8 +157,8 @@ export const GitHubHostView: React.FC<GitHubHostViewProps> = ({
             </h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
               This project is pre-configured for one-push <strong>GitHub Pages</strong> hosting so
-              you can open ChessLens directly on your laptop, Nothing Phone (3a), or Ray-Ban Meta
-              setup without AI Studio preview login walls.
+              you can open ChessLens directly on your laptop, phone (Android or iPhone), or
+              Ray-Ban Meta setup with everything working standalone in your browser.
             </p>
           </div>
 
@@ -196,7 +207,7 @@ export const GitHubHostView: React.FC<GitHubHostViewProps> = ({
             <span>
               {health.status === 'connected'
                 ? `Vision AI ${health.visionConfigured ? 'Ready' : 'Key Needed'} · Phone Relay & Meta DAT Bridge Active`
-                : 'Stockfish, Magnus, 50 Voices, Standalone Phone AR & Ray-Ban Meta Audio work offline'}
+                : 'Stockfish, Grandmaster Magnus Coaching, Real Magnus Voice (35 Move Tokens + 19 Clips), Local Board Scan, Standalone Phone AR & Ray-Ban Meta Audio Active'}
             </span>
             {isGitHubPages && (
               <>
@@ -226,26 +237,35 @@ export const GitHubHostView: React.FC<GitHubHostViewProps> = ({
               <GitBranch className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
               Option 1: Host Free on GitHub Pages
             </h2>
-            <span className="text-xs text-slate-500 dark:text-slate-400">Auto-workflow included</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">Pre-built /docs + Actions</span>
           </div>
 
           <ol className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300 list-decimal pl-4">
             <li>
-              Download or export this project folder and push it to a new GitHub repository on the{' '}
-              <code className="font-mono text-slate-900 dark:text-white">main</code> branch.
+              Upload or push this project folder to a new GitHub repository (on{' '}
+              <code className="font-mono text-slate-900 dark:text-white">main</code> or{' '}
+              <code className="font-mono text-slate-900 dark:text-white">master</code>). The
+              ready-to-serve static site is already pre-built inside{' '}
+              <code className="font-mono text-slate-900 dark:text-white">/docs</code>.
             </li>
             <li>
-              In your GitHub repo, open <strong>Settings → Pages</strong> and set{' '}
-              <strong>Source</strong> to <strong>GitHub Actions</strong>.
+              <strong>Fastest (Zero Build Needed):</strong> In your GitHub repo, open{' '}
+              <strong>Settings → Pages</strong>, choose <strong>Deploy from a branch</strong>, pick{' '}
+              <code className="font-mono text-slate-900 dark:text-white">main</code> and folder{' '}
+              <code className="font-mono text-slate-900 dark:text-white">/docs</code>, then click{' '}
+              <strong>Save</strong>. Your site goes live in ~30 seconds!
             </li>
             <li>
-              The included <code className="font-mono text-slate-900 dark:text-white">.github/workflows/deploy-pages.yml</code>{' '}
-              builds and publishes your site automatically to{' '}
-              <code className="font-mono text-slate-900 dark:text-white">https://&lt;username&gt;.github.io/chesslens/</code>.
+              <strong>Or Automatic Rebuild:</strong> Set <strong>Source → GitHub Actions</strong> to
+              auto-deploy via{' '}
+              <code className="font-mono text-slate-900 dark:text-white">.github/workflows/deploy-pages.yml</code>{' '}
+              (automatically falls back to <code className="font-mono text-slate-900 dark:text-white">/docs</code>{' '}
+              so deployments never fail).
             </li>
             <li>
-              Open that link directly on your <strong>Nothing Phone (3a)</strong> or laptop — zero
-              login walls, zero USB debugging required.
+              Open <code className="font-mono text-slate-900 dark:text-white">https://&lt;username&gt;.github.io/&lt;repo&gt;/</code>{' '}
+              directly on your <strong>phone</strong> or laptop — zero login walls, zero USB debugging,
+              and every engine, voice, and AR variable works right in the browser.
             </li>
           </ol>
 
@@ -271,17 +291,19 @@ export const GitHubHostView: React.FC<GitHubHostViewProps> = ({
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
-              <p className="font-semibold text-slate-900 dark:text-slate-100">Works on GitHub Pages alone</p>
+              <p className="font-semibold text-slate-900 dark:text-slate-100">Works 100% on GitHub Pages</p>
               <p className="mt-1 text-slate-600 dark:text-slate-400">
-                Stockfish &amp; Magnus engines, arrow-key undo/redo, piece editor, Magnus vs Stockfish
-                fight, 50-clip voice bank, standalone Phone AR Camera, Ray-Ban Meta Bluetooth Audio
-                &amp; POV Capture.
+                Stockfish &amp; Magnus engines, real board-aware Magnus coaching (&ldquo;What&rsquo;s
+                Wrong Here?&rdquo; &amp; Q&amp;A), bundled real Magnus voice (35 move tokens + 19
+                clips), Quick Move/FEN input, local board photo scan, arrow-key undo/redo, piece
+                editor, Magnus vs Stockfish fight, standalone Phone AR Camera, and Ray-Ban Meta
+                Bluetooth Audio &amp; POV Capture.
               </p>
             </div>
             <div>
-              <p className="font-semibold text-slate-900 dark:text-slate-100">Needs Node server (Option 2)</p>
+              <p className="font-semibold text-slate-900 dark:text-slate-100">Optional Node server (Option 2)</p>
               <p className="mt-1 text-slate-600 dark:text-slate-400">
-                AI board photo/camera OCR scanning, live Phone-to-Laptop WebSocket relay, and the
+                Adds cloud AI board OCR scanning, live Phone-to-Laptop WebSocket relay, and the
                 Ray-Ban Meta DAT SDK webhook bridge.
               </p>
             </div>

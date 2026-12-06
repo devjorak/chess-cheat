@@ -137,3 +137,32 @@ export function buildPhoneJoinUrl(
 export function isStaticGitHubPagesHost(hostname: string): boolean {
   return /\.github\.io$/i.test(hostname.trim());
 }
+
+export function isStaticHostingEnvironment(): boolean {
+  const staticBuildFlag =
+    typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_STATIC_HOST === '1';
+  if (staticBuildFlag) return true;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  if (window.location.protocol === 'file:') return true;
+  if (
+    host.endsWith('.github.io') ||
+    host.endsWith('.netlify.app') ||
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.vercel.app')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns false on static hosts (GitHub Pages, Netlify, Cloudflare Pages) unless
+ * the user explicitly linked a self-hosted Node backend URL.
+ */
+export function isBackendLikelyAvailable(customBackendUrl?: string): boolean {
+  const custom = (customBackendUrl ?? getSavedBackendUrl()).trim();
+  if (custom) return true;
+  return !isStaticHostingEnvironment();
+}

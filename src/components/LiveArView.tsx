@@ -47,9 +47,12 @@ import {
 } from '../engine/glassesAudio';
 import {
   buildPhoneJoinUrl,
+  isBackendLikelyAvailable,
   resolveApiUrl,
   resolveWsUrl,
 } from '../utils/runtimeEnv';
+import { scanBoardImageLocally } from '../engine/clientBoardScanner';
+import { speakMagnusMoveReal } from '../utils/magnusVoiceEngine';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
@@ -190,20 +193,29 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
     return buildPhoneJoinUrl(window.location.href, roomCode, customBackendUrl);
   }, [roomCode, customBackendUrl]);
 
-  const speakGlassesCallout = useCallback((text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.rate = 1.02;
-      utter.pitch = 0.95;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // Ignore browser speech synthesis restriction
-    }
-  }, []);
+  const speakGlassesCallout = useCallback(
+    (_text?: string) => {
+      const best = activeEngine.current.lines[0];
+      void speakMagnusMoveReal({
+        san: best?.bestSan ?? 'Nf3',
+        toSquare: best?.bestTo ?? 'f3',
+        category: dualEngines.magnus.emotion.voiceCategory,
+        preferredClipId: dualEngines.magnus.emotion.voiceClipId,
+        includeMoveCallout: true,
+        includeReactionClip: audioVerbosity === 'magnus',
+        seed: `${fen}|${best?.bestSan ?? 'test'}|${audioVerbosity}`,
+      });
+    },
+    [
+      activeEngine,
+      dualEngines.magnus.emotion.voiceCategory,
+      dualEngines.magnus.emotion.voiceClipId,
+      audioVerbosity,
+      fen,
+    ]
+  );
 
-  // Automatically speak discreet open-ear move callouts when Glasses Audio is ON
+  // Automatically speak discreet open-ear move callouts in real Magnus Carlsen voice when Glasses Audio is ON
   useEffect(() => {
     if (!glassesAudioEnabled) return;
     if (!suggestionGate.shouldShowArrows) return;
@@ -212,18 +224,15 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
     const key = `${fen}|${best.bestSan}|${enginePersona}|${audioVerbosity}`;
     if (key === lastSpokenKeyRef.current) return;
     lastSpokenKeyRef.current = key;
-    const phrase = formatGlassesCallout({
+    void speakMagnusMoveReal({
       san: best.bestSan,
-      from: best.bestFrom,
-      to: best.bestTo,
-      scoreCp: best.scoreCp,
-      mate: best.mate,
-      enginePersona,
-      verbosity: audioVerbosity,
-      magnusLine: dualEngines.magnus.emotion.thought,
-      openingName: opening.name,
+      toSquare: best.bestTo,
+      category: dualEngines.magnus.emotion.voiceCategory,
+      preferredClipId: dualEngines.magnus.emotion.voiceClipId,
+      includeMoveCallout: true,
+      includeReactionClip: audioVerbosity === 'magnus',
+      seed: key,
     });
-    speakGlassesCallout(phrase);
   }, [
     glassesAudioEnabled,
     suggestionGate.shouldShowArrows,
@@ -231,9 +240,8 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
     fen,
     enginePersona,
     audioVerbosity,
-    dualEngines.magnus.emotion.thought,
-    opening.name,
-    speakGlassesCallout,
+    dualEngines.magnus.emotion.voiceCategory,
+    dualEngines.magnus.emotion.voiceClipId,
   ]);
 
   // Enumerate connected USB-C phone cameras & webcams
@@ -359,6 +367,19 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
   // Create Phone / Glasses-to-Laptop WebSocket room + QR code automatically
   const initPairingRoom = useCallback(async () => {
     try {
+      if (!isBackendLikelyAvailable(customBackendUrl)) {
+        const standaloneUrl = buildPhoneJoinUrl(window.location.href, '', customBackendUrl);
+        const qr = await QRCode.toDataURL(standaloneUrl, {
+          width: 196,
+          margin: 1,
+          color: { dark: '#0F172A', light: '#FFFFFF' },
+        });
+        setQrDataUrl(qr);
+        setRoomCode('');
+        setWsConnected(false);
+        return;
+      }
+
       const res = await fetch(resolveApiUrl('/api/ar-room', customBackendUrl), { method: 'POST' });
       if (!res.ok) {
         // Static GitHub Pages fallback: still render a standalone Phone AR QR code!
@@ -585,6 +606,15 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
     setScanInfo('Analyzing board appearance, 4 corners & all 64 squares...');
 
     try {
+      if (!isBackendLikelyAvailable(customBackendUrl)) {
+        const localRes = await scanBoardImageLocally(dataUrl, orientation, 'auto');
+        applyScannedPosition(localRes.fen, localRes.orientation, undefined, localRes.boardAppearance);
+        setScanInfo(
+          `Standalone scan: ${localRes.boardAppearance.style} · ${localRes.pieceCount} pieces`
+        );
+        return;
+      }
+
       const res = await fetch(resolveApiUrl('/api/ar-scan-board', customBackendUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -607,6 +637,15 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
       };
 
       if (!res.ok || !payload.fen) {
+        // Standalone GitHub Pages fallback: scan board locally in the browser!
+        if (res.status === 404 || res.status === 405 || res.status === 503 || res.status >= 500) {
+          const localRes = await scanBoardImageLocally(dataUrl, orientation, 'auto');
+          applyScannedPosition(localRes.fen, localRes.orientation, undefined, localRes.boardAppearance);
+          setScanInfo(
+            `Standalone scan: ${localRes.boardAppearance.style} · ${localRes.pieceCount} pieces`
+          );
+          return;
+        }
         setScanError(payload.error ?? 'Could not identify the chessboard in this frame.');
         setScanInfo(null);
         return;
@@ -622,8 +661,17 @@ export const LiveArView: React.FC<LiveArViewProps> = ({
         `Identified ${payload.boardAppearance?.style ?? 'board'} · ${payload.pieceCount ?? 0} pieces (${payload.confidence ?? 'medium'})`
       );
     } catch {
-      setScanError('Network error while scanning AR camera frame.');
-      setScanInfo(null);
+      // Offline / static GitHub Pages fallback
+      try {
+        const localRes = await scanBoardImageLocally(dataUrl, orientation, 'auto');
+        applyScannedPosition(localRes.fen, localRes.orientation, undefined, localRes.boardAppearance);
+        setScanInfo(
+          `Standalone scan: ${localRes.boardAppearance.style} · ${localRes.pieceCount} pieces`
+        );
+      } catch {
+        setScanError('Could not scan camera frame locally. Align the 4 board corners and retry.');
+        setScanInfo(null);
+      }
     } finally {
       isScanningRef.current = false;
       setIsScanning(false);
