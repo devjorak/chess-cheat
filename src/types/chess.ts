@@ -162,4 +162,7 @@ export interface HistoryMove {
   fenAfter: string;
   from: string;
   to: string;
+  isEdit?: boolean;
+  fighter?: 'magnus' | 'stockfish';
 }
+

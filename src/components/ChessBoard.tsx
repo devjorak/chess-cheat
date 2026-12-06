@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
-import { EngineLine, PieceColor } from '../types/chess';
+import { BoardEditorPiece, EngineLine, PieceColor } from '../types/chess';
 import { ChessPieceSvg } from './ChessPieceSvg';
+
+export type BoardEditTool = BoardEditorPiece | 'erase';
 
 interface ChessBoardProps {
   fen: string;
@@ -10,6 +12,9 @@ interface ChessBoardProps {
   engineLines: EngineLine[];
   hoveredEngineLine: number | null;
   onMove: (from: string, to: string, promotion?: 'q' | 'r' | 'b' | 'n') => void;
+  isEditMode?: boolean;
+  editTool?: BoardEditTool;
+  onEditSquare?: (square: string, piece: BoardEditorPiece | null) => void;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -54,6 +59,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   engineLines,
   hoveredEngineLine,
   onMove,
+  isEditMode = false,
+  editTool = 'erase',
+  onEditSquare,
 }) => {
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [dragFrom, setDragFrom] = useState<string | null>(null);
@@ -70,14 +78,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   }, [fen]);
 
   const legalTargets = useMemo(() => {
-    if (!selectedSquare) return new Map<string, boolean>();
+    if (isEditMode || !selectedSquare) return new Map<string, boolean>();
     const moves = chess.moves({ square: selectedSquare as never, verbose: true });
     const map = new Map<string, boolean>();
     for (const m of moves) {
       map.set(m.to, Boolean(m.captured));
     }
     return map;
-  }, [chess, selectedSquare]);
+  }, [chess, selectedSquare, isEditMode]);
 
   const boardMatrix = chess.board();
   const displayRows = orientation === 'w' ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
@@ -98,6 +106,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   }, [boardMatrix, chess]);
 
   const arrows = useMemo(() => {
+    if (isEditMode) return [];
     return engineLines.slice(0, 3).map((line, idx) => {
       const isHovered = hoveredEngineLine === line.multipv;
       const isPrimary = idx === 0;
@@ -111,7 +120,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         badgeText: isPrimary ? '1' : `${line.multipv}`,
       };
     });
-  }, [engineLines, hoveredEngineLine]);
+  }, [engineLines, hoveredEngineLine, isEditMode]);
 
   const attemptMove = (from: string, to: string) => {
     const piece = chess.get(from as never);
@@ -132,6 +141,25 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   };
 
   const handleSquareClick = (square: string) => {
+    if (isEditMode && onEditSquare) {
+      const existing = chess.get(square as never);
+      if (editTool === 'erase') {
+        onEditSquare(square, null);
+      } else if (
+        existing &&
+        existing.type === editTool.type &&
+        existing.color === editTool.color &&
+        existing.type !== 'k'
+      ) {
+        // Clicking the same non-king piece toggles it off cleanly
+        onEditSquare(square, null);
+      } else {
+        onEditSquare(square, editTool);
+      }
+      setSelectedSquare(null);
+      return;
+    }
+
     if (pendingPromotion) {
       setPendingPromotion(null);
       return;
@@ -158,10 +186,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   return (
     <div
-      className="relative aspect-square w-full max-w-[580px] select-none rounded-md overflow-hidden shadow-sm"
+      className={`relative aspect-square w-full max-w-[580px] select-none rounded-md overflow-hidden shadow-sm ${
+        isEditMode ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-slate-50 dark:ring-offset-[#0B0F17]' : ''
+      }`}
       style={{ border: `1px solid ${BOARD_COLORS.boardBorder}` }}
       data-testid="chessboard"
       data-fen={fen}
+      data-edit-mode={isEditMode ? 'true' : 'false'}
     >
       {/* 8x8 Square Grid */}
       <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
@@ -170,8 +201,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const square = `${FILES[colIdx]}${RANKS[rowIdx]}`;
             const isLight = (rowIdx + colIdx) % 2 === 0;
             const piece = boardMatrix[rowIdx][colIdx];
-            const isSelected = selectedSquare === square;
-            const isLastMove = lastMove?.from === square || lastMove?.to === square;
+            const isSelected = !isEditMode && selectedSquare === square;
+            const isLastMove = !isEditMode && (lastMove?.from === square || lastMove?.to === square);
             const isLegalTarget = legalTargets.has(square);
             const isCaptureTarget = legalTargets.get(square) === true;
             const isCheckSquare = kingInCheckSquare === square;
@@ -192,19 +223,25 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 data-square={square}
                 aria-label={`Square ${square}, ${pieceDesc}`}
                 onClick={() => handleSquareClick(square)}
-                draggable={Boolean(piece && piece.color === chess.turn())}
+                onContextMenu={(e) => {
+                  if (isEditMode && onEditSquare) {
+                    e.preventDefault();
+                    onEditSquare(square, null);
+                  }
+                }}
+                draggable={!isEditMode && Boolean(piece && piece.color === chess.turn())}
                 onDragStart={() => {
-                  if (piece && piece.color === chess.turn()) {
+                  if (!isEditMode && piece && piece.color === chess.turn()) {
                     setDragFrom(square);
                     setSelectedSquare(square);
                   }
                 }}
                 onDragOver={(e) => {
-                  if (dragFrom) e.preventDefault();
+                  if (!isEditMode && dragFrom) e.preventDefault();
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (dragFrom && dragFrom !== square) {
+                  if (!isEditMode && dragFrom && dragFrom !== square) {
                     const legal = chess
                       .moves({ square: dragFrom as never, verbose: true })
                       .some((m) => m.to === square);
@@ -214,7 +251,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   }
                   setDragFrom(null);
                 }}
-                className="relative w-full h-full flex items-center justify-center p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400 transition-colors duration-100"
+                className={`relative w-full h-full flex items-center justify-center p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400 transition-colors duration-100 ${
+                  isEditMode ? 'cursor-crosshair hover:brightness-95' : ''
+                }`}
                 style={{ backgroundColor: bgColor }}
               >
                 {isSelected && (

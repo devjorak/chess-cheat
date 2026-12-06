@@ -500,9 +500,11 @@ export function detectOpeningAndPhase(
   currentPly: number
 ): OpeningInfo {
   const phase = detectGamePhase(fen, currentPly);
-  const playedSans = history.slice(0, currentPly).map((m) => m.san.replace(/[+#]/g, ''));
+  const slice = history.slice(0, currentPly);
+  const hasEdits = slice.some((m) => m.isEdit);
+  const playedSans = slice.map((m) => m.san.replace(/[+#]/g, ''));
 
-  if (playedSans.length > 0 && phase !== 'Endgame') {
+  if (!hasEdits && playedSans.length > 0 && phase !== 'Endgame') {
     let bestMatch: OpeningPattern | null = null;
     for (const entry of OPENING_BOOK) {
       if (entry.moves.length > playedSans.length) continue;

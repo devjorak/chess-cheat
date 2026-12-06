@@ -3,6 +3,11 @@ import { EngineAnalysisResult, EngineLine, HistoryMove, PieceColor } from '../ty
 import { analyzePosition } from './chessEngine';
 import { DualTurnAnalysis } from './historyNavigation';
 import { detectGamePhase, GamePhase } from './openingDetector';
+import {
+  MagnusVoiceCategory,
+  inferMagnusVoiceCategory,
+  pickMagnusVoiceClip,
+} from './magnusVoiceBank';
 
 export type EnginePersona = 'stockfish' | 'magnus';
 
@@ -12,6 +17,8 @@ export interface MagnusEmotionState {
   label: string;
   tone: 'confident' | 'hungry' | 'frustrated' | 'focused' | 'grinding' | 'defensive';
   thought: string;
+  voiceClipId: string;
+  voiceCategory: MagnusVoiceCategory;
 }
 
 export interface MoveMistakeReport {
@@ -323,89 +330,75 @@ export function computeMagnusEmotion(params: {
   phase: GamePhase;
   mistakeReport: MoveMistakeReport | null;
   topMoveSan?: string;
+  recentClipIds?: string[];
 }): MagnusEmotionState {
-  const { fen, evalWhiteCp, mate, playerSide, phase, mistakeReport, topMoveSan } = params;
+  const { fen, evalWhiteCp, mate, playerSide, phase, mistakeReport, topMoveSan, recentClipIds = [] } =
+    params;
   const playerSign = playerSide === 'w' ? 1 : -1;
   const playerCp = playerSign * evalWhiteCp;
   const chess = new Chess(fen);
   const inCheck = chess.inCheck();
 
-  if (mate !== null) {
-    const playerMates = (playerSide === 'w' && mate > 0) || (playerSide === 'b' && mate < 0);
-    if (playerMates) {
-      return {
-        label: 'Clinical & Locked In',
-        tone: 'hungry',
-        thought: `It's over — ${topMoveSan ?? 'this forcing move'} wraps up the mating net cleanly.`,
-      };
-    }
-    return {
-      label: 'Alarmed & Fighting',
-      tone: 'defensive',
-      thought: 'Danger everywhere. Stay calm, block the mating threats, and make them find every move.',
-    };
-  }
+  const voiceCategory = inferMagnusVoiceCategory({
+    evalWhiteCp,
+    mate,
+    playerSide,
+    phase,
+    inCheck,
+    mistakeVerdict: mistakeReport?.verdict ?? null,
+    moverColor: mistakeReport?.moverColor ?? null,
+  });
 
-  // React strongly with human emotion to the last move!
-  if (mistakeReport) {
-    const userMoved = mistakeReport.moverColor === playerSide;
-    if (userMoved && (mistakeReport.verdict === 'blunder' || mistakeReport.verdict === 'mistake')) {
-      return {
-        label: mistakeReport.verdict === 'blunder' ? 'Visibly Frustrated' : 'Annoyed at that Slip',
-        tone: 'frustrated',
-        thought: mistakeReport.missedBestSan
-          ? `Ugh — ${mistakeReport.lastMoveSan} made life way harder than needed. ${mistakeReport.missedBestSan} was much cleaner.`
-          : `That ${mistakeReport.lastMoveSan} gave away unnecessary control. Tighten up and stabilize right away.`,
-      };
-    }
+  const clip = pickMagnusVoiceClip(
+    voiceCategory,
+    recentClipIds,
+    `${fen}|${topMoveSan ?? ''}|${mistakeReport?.lastMoveSan ?? ''}`
+  );
 
-    if (!userMoved && (mistakeReport.verdict === 'blunder' || mistakeReport.verdict === 'mistake')) {
-      return {
-        label: 'Sensing Blood',
-        tone: 'hungry',
-        thought: `Oh, ${mistakeReport.lastMoveSan} is a real slip by your opponent. Punish it right now${topMoveSan ? ` with ${topMoveSan}` : ''}.`,
-      };
-    }
-  }
+  const toneByCategory: Record<MagnusVoiceCategory, MagnusEmotionState['tone']> = {
+    mate_attack: 'hungry',
+    mate_danger: 'defensive',
+    player_blunder: 'frustrated',
+    player_mistake: 'frustrated',
+    opponent_blunder: 'hungry',
+    opponent_mistake: 'hungry',
+    check_alert: 'focused',
+    endgame_grind: 'grinding',
+    winning_edge: 'confident',
+    defending_worse: 'defensive',
+    opening_setup: 'focused',
+    equal_tension: 'focused',
+  };
 
-  if (inCheck) {
-    return {
-      label: 'Sharp & Alert',
-      tone: 'focused',
-      thought: 'King is under fire — solve the check cleanly without creating new weaknesses.',
-    };
-  }
-
-  if (phase === 'Endgame' && playerCp >= -60 && playerCp <= 220) {
-    return {
-      label: 'In the Zone (Grinding)',
-      tone: 'grinding',
-      thought: 'Pure endgame territory. No rush — improve your pieces and squeeze until they crack.',
-    };
-  }
-
-  if (playerCp >= 180) {
-    return {
-      label: 'Calm & Confident',
-      tone: 'confident',
-      thought: 'You have a clear advantage. Stay practical, deny counterplay, and convert smoothly.',
-    };
-  }
-
-  if (playerCp <= -180) {
-    return {
-      label: 'Gritty & Resilient',
-      tone: 'defensive',
-      thought: "You're under pressure, so don't panic — create practical complications and make them work for it.",
-    };
+  // Enrich the displayed thought with concrete move context when there was a blunder/mistake,
+  // while keeping the matched pre-made clip ID ready for instant zero-latency Magnus voice playback.
+  let thought = clip.text;
+  if (
+    mistakeReport &&
+    mistakeReport.moverColor === playerSide &&
+    (mistakeReport.verdict === 'blunder' || mistakeReport.verdict === 'mistake') &&
+    mistakeReport.missedBestSan
+  ) {
+    thought = `${clip.text} (${mistakeReport.missedBestSan} was cleaner than ${mistakeReport.lastMoveSan}.)`;
+  } else if (
+    mistakeReport &&
+    mistakeReport.moverColor !== playerSide &&
+    (mistakeReport.verdict === 'blunder' || mistakeReport.verdict === 'mistake') &&
+    topMoveSan
+  ) {
+    thought = `${clip.text} Look closely at ${topMoveSan}.`;
+  } else if (mate !== null && topMoveSan && ((playerSide === 'w' && mate > 0) || (playerSide === 'b' && mate < 0))) {
+    thought = `${clip.text} ${topMoveSan} seals the mating net.`;
+  } else if (playerCp >= -160 && playerCp <= 160 && topMoveSan && !inCheck) {
+    thought = `${clip.text} I like ${topMoveSan} here.`;
   }
 
   return {
-    label: 'Patient & Calculating',
-    tone: 'focused',
-    thought: topMoveSan
-      ? `No fireworks needed yet. ${topMoveSan} keeps the position rich and asks your opponent tough questions.`
-      : 'Keep the tension high and improve your least active piece.',
+    label: clip.emotion,
+    tone: toneByCategory[voiceCategory],
+    thought,
+    voiceClipId: clip.id,
+    voiceCategory,
   };
 }
 
@@ -452,8 +445,10 @@ export function analyzeBothEnginesFast(params: {
   playerSide: PieceColor;
   prevBestSan?: string | null;
   prevScoreWhiteCp?: number | null;
+  recentClipIds?: string[];
 }): { stockfish: DualTurnAnalysis; magnus: MagnusDualAnalysis } {
-  const { fen, prevFen, lastMove, playerSide, prevBestSan, prevScoreWhiteCp } = params;
+  const { fen, prevFen, lastMove, playerSide, prevBestSan, prevScoreWhiteCp, recentClipIds } =
+    params;
   const phase = detectGamePhase(fen);
 
   // Single bounded search shared across both Stockfish and Magnus Carlsen
@@ -494,6 +489,7 @@ export function analyzeBothEnginesFast(params: {
     phase,
     mistakeReport,
     topMoveSan: mgTop?.bestSan,
+    recentClipIds,
   });
 
   return {

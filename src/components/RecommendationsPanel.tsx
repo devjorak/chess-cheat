@@ -23,6 +23,7 @@ interface RecommendationsPanelProps {
   currentPly: number;
   onJumpToPly: (ply: number) => void;
   coachSlot?: React.ReactNode;
+  battleSlot?: React.ReactNode;
 }
 
 export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
@@ -42,6 +43,7 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   currentPly,
   onJumpToPly,
   coachSlot,
+  battleSlot,
 }) => {
   const isMagnus = enginePersona === 'magnus';
   const activeDual = isMagnus ? magnusAnalysis : dualAnalysis;
@@ -370,6 +372,9 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
 
       {/* Talking AI Magnus Carlsen Coach Slot */}
       {coachSlot}
+
+      {/* Magnus Carlsen vs Stockfish Battle Arena Slot */}
+      {battleSlot}
 
       {/* Chess.com-style Move List */}
       <section className="py-4" aria-label="Move list">

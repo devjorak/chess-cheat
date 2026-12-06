@@ -4,11 +4,174 @@ import { BoardEditorPiece, PieceColor } from '../types/chess';
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB
 
+/**
+ * Extracts a JSON object from model text output, safely stripping optional markdown code fences.
+ */
+export function extractJsonObject(rawText: string): Record<string, unknown> | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  const withoutFences = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const tryParse = (candidate: string): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const direct = tryParse(withoutFences);
+  if (direct) return direct;
+
+  const firstBrace = withoutFences.indexOf('{');
+  const lastBrace = withoutFences.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return tryParse(withoutFences.slice(firstBrace, lastBrace + 1));
+  }
+
+  return null;
+}
+
 export interface NormalizedFenResult {
   valid: boolean;
   fen?: string;
   pieceCount?: number;
   error?: string;
+}
+
+const VALID_PIECE_CHARS = new Set(['p', 'n', 'b', 'r', 'q', 'k', 'P', 'N', 'B', 'R', 'Q', 'K']);
+
+/**
+ * Parses a single row string (e.g. "r . b q k b n r", "r.bqkbnr", or "r1bqkbnr")
+ * into an exact 8-cell array of piece characters or null.
+ */
+function parseGridRow(rowInput: unknown): Array<string | null> | null {
+  let rawCells: string[] = [];
+
+  if (Array.isArray(rowInput)) {
+    rawCells = rowInput.map((cell) => String(cell ?? '.').trim());
+  } else if (typeof rowInput === 'string') {
+    const trimmed = rowInput.trim();
+    if (!trimmed) return null;
+    if (trimmed.includes(' ') || trimmed.includes('|') || trimmed.includes(',')) {
+      rawCells = trimmed
+        .split(/[\s|,]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+    } else {
+      rawCells = trimmed.split('');
+    }
+  } else {
+    return null;
+  }
+
+  const expanded: Array<string | null> = [];
+  for (const token of rawCells) {
+    if (token === '.' || token === '_' || token === '-' || token === 'empty' || token === '0') {
+      expanded.push(null);
+    } else if (/^[1-8]$/.test(token)) {
+      const count = Number(token);
+      for (let i = 0; i < count; i++) expanded.push(null);
+    } else if (token.length === 1 && VALID_PIECE_CHARS.has(token)) {
+      expanded.push(token);
+    } else if (token.length === 2 && (token[0] === 'w' || token[0] === 'b' || token[0] === 'W' || token[0] === 'B')) {
+      const color = token[0].toLowerCase();
+      const piece = token[1].toLowerCase();
+      if ('pnbrqk'.includes(piece)) {
+        expanded.push(color === 'w' ? piece.toUpperCase() : piece);
+      } else {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  if (expanded.length !== 8) return null;
+  return expanded;
+}
+
+/**
+ * Converts a visual 8x8 grid read strictly top-to-bottom, left-to-right from a screenshot
+ * into a validated standard FEN (always Rank 8 -> Rank 1, File a -> File h).
+ * Automatically rotates 180 degrees when Black is at the bottom of the screenshot,
+ * and infers legal castling rights when Kings & Rooks sit on starting squares.
+ */
+export function visualGridToFen(
+  visualRows: unknown,
+  orientation: PieceColor,
+  turn: PieceColor
+): NormalizedFenResult {
+  if (!Array.isArray(visualRows) || visualRows.length !== 8) {
+    return { valid: false, error: 'Visual board grid must contain exactly 8 rows.' };
+  }
+
+  const parsedRows: Array<Array<string | null>> = [];
+  for (let r = 0; r < 8; r++) {
+    const row = parseGridRow(visualRows[r]);
+    if (!row) {
+      return { valid: false, error: `Row ${r + 1} in the scanned 8x8 grid did not have 8 valid squares.` };
+    }
+    parsedRows.push(row);
+  }
+
+  // If Black is at the bottom of the screenshot, top-left is h1 and bottom-right is a8 -> rotate 180°
+  const standardGrid: Array<Array<string | null>> =
+    orientation === 'b'
+      ? parsedRows
+          .slice()
+          .reverse()
+          .map((row) => row.slice().reverse())
+      : parsedRows;
+
+  // Strip impossible pawns on rank 8 (row 0) or rank 1 (row 7) if vision misread a promoted piece
+  for (const edgeRow of [0, 7]) {
+    for (let c = 0; c < 8; c++) {
+      if (standardGrid[edgeRow][c] === 'P') standardGrid[edgeRow][c] = 'Q';
+      if (standardGrid[edgeRow][c] === 'p') standardGrid[edgeRow][c] = 'q';
+    }
+  }
+
+  // Infer sensible castling rights from King/Rook placement
+  let castling = '';
+  if (standardGrid[7][4] === 'K') {
+    if (standardGrid[7][7] === 'R') castling += 'K';
+    if (standardGrid[7][0] === 'R') castling += 'Q';
+  }
+  if (standardGrid[0][4] === 'k') {
+    if (standardGrid[0][7] === 'r') castling += 'k';
+    if (standardGrid[0][0] === 'r') castling += 'q';
+  }
+  if (!castling) castling = '-';
+
+  const placement = standardGrid
+    .map((row) => {
+      let out = '';
+      let empties = 0;
+      for (const cell of row) {
+        if (!cell) {
+          empties++;
+        } else {
+          if (empties > 0) {
+            out += String(empties);
+            empties = 0;
+          }
+          out += cell;
+        }
+      }
+      if (empties > 0) out += String(empties);
+      return out;
+    })
+    .join('/');
+
+  return normalizeAndValidateFen(`${placement} ${turn} ${castling} - 0 1`, turn);
 }
 
 /**
@@ -88,10 +251,21 @@ export function normalizeAndValidateFen(
         pieceCount,
       };
     } catch (err) {
-      return {
-        valid: false,
-        error: err instanceof Error ? err.message : 'Position is not a valid chess FEN.',
-      };
+      // If the non-moving side's king is in check, check whether switching side to move makes it legal
+      const altTurn: PieceColor = turn === 'w' ? 'b' : 'w';
+      try {
+        const altChess = new Chess(`${placement} ${altTurn} - - 0 1`);
+        return {
+          valid: true,
+          fen: altChess.fen(),
+          pieceCount,
+        };
+      } catch {
+        return {
+          valid: false,
+          error: err instanceof Error ? err.message : 'Position is not a valid chess FEN.',
+        };
+      }
     }
   }
 }
@@ -114,8 +288,21 @@ export function validateBoardScanPayload(body: unknown): ScanPayloadValidation {
   }
 
   const record = body as Record<string, unknown>;
-  const rawMime = typeof record.mimeType === 'string' ? record.mimeType.trim().toLowerCase() : '';
-  const rawBase64 = typeof record.imageBase64 === 'string' ? record.imageBase64.trim() : '';
+  let rawMime = typeof record.mimeType === 'string' ? record.mimeType.trim().toLowerCase() : '';
+  let rawBase64 = typeof record.imageBase64 === 'string' ? record.imageBase64.trim() : '';
+
+  // Also support data URL payloads sent as imageDataUrl (e.g. "data:image/png;base64,...")
+  if ((!rawMime || !rawBase64) && typeof record.imageDataUrl === 'string') {
+    const match = record.imageDataUrl.trim().match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+    if (match) {
+      if (!rawMime) rawMime = match[1].toLowerCase();
+      if (!rawBase64) rawBase64 = match[2].trim();
+    }
+  }
+
+  if (rawMime === 'image/jpg') {
+    rawMime = 'image/jpeg';
+  }
 
   if (!ALLOWED_IMAGE_MIMES.has(rawMime)) {
     return {
@@ -124,8 +311,8 @@ export function validateBoardScanPayload(body: unknown): ScanPayloadValidation {
     };
   }
 
-  // Strip optional data URL prefix if client sent one
-  const stripped = rawBase64.replace(/^data:image\/[a-z+]+;base64,/i, '');
+  // Strip optional data URL prefix if client sent one inside imageBase64
+  const stripped = rawBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
   if (!stripped || !/^[A-Za-z0-9+/=\s]+$/.test(stripped)) {
     return { valid: false, error: 'Image payload is missing or not valid base64 data.' };
   }

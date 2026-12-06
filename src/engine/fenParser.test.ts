@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  extractJsonObject,
   normalizeAndValidateFen,
   setSquarePieceOnFen,
   toggleFenTurn,
   validateBoardScanPayload,
+  visualGridToFen,
 } from './fenParser';
 
 test('normalizeAndValidateFen accepts full and partial FEN strings', () => {
@@ -51,6 +53,12 @@ test('validateBoardScanPayload enforces MIME allowlist and base64 integrity', ()
   assert.equal(good.valid, true);
   assert.equal(good.turnHint, 'b');
   assert.equal(good.orientationHint, 'w');
+
+  const goodDataUrl = validateBoardScanPayload({
+    imageDataUrl: 'data:image/jpg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  });
+  assert.equal(goodDataUrl.valid, true);
+  assert.equal(goodDataUrl.mimeType, 'image/jpeg');
 });
 
 test('setSquarePieceOnFen edits pieces, relocates kings safely, and blocks deleting kings', () => {
@@ -71,3 +79,44 @@ test('setSquarePieceOnFen edits pieces, relocates kings safely, and blocks delet
   assert.equal(flippedTurn.valid, true);
   assert.ok(flippedTurn.fen?.includes(' b '));
 });
+
+test('extractJsonObject parses plain and markdown-fenced JSON objects safely', () => {
+  const plain = extractJsonObject('{"detected":true,"fen":"8/8/8/8/8/8/4K3/4k3 w - - 0 1"}');
+  assert.equal(plain?.detected, true);
+
+  const fenced = extractJsonObject('```json\n{"detected":true,"turn":"b"}\n```');
+  assert.equal(fenced?.turn, 'b');
+
+  const invalid = extractJsonObject('not json at all');
+  assert.equal(invalid, null);
+});
+
+test('visualGridToFen reconstructs White-bottom and Black-bottom 8x8 grids accurately', () => {
+  // Italian Game from White perspective (Rank 8 top -> Rank 1 bottom)
+  const italianWhiteBottom = [
+    'r . b q k b n r',
+    'p p p p . p p p',
+    '. . n . . . . .',
+    '. . . . p . . .',
+    '. . B . P . . .',
+    '. . . . . N . .',
+    'P P P P . P P P',
+    'R N B Q K . . R',
+  ];
+  const whiteRes = visualGridToFen(italianWhiteBottom, 'w', 'b');
+  assert.equal(whiteRes.valid, true);
+  assert.equal(whiteRes.pieceCount, 32);
+  assert.equal(whiteRes.fen, 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 0 1');
+
+  // Same position viewed from Black at the bottom (180-degree rotated visually)
+  const italianBlackBottom = italianWhiteBottom
+    .slice()
+    .reverse()
+    .map((row) => row.split(' ').reverse().join(' '));
+  const blackRes = visualGridToFen(italianBlackBottom, 'b', 'b');
+  assert.equal(blackRes.valid, true);
+  assert.equal(blackRes.pieceCount, 32);
+  assert.equal(blackRes.fen, 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 0 1');
+});
+
+
