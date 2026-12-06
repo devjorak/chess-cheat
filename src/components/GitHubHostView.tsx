@@ -256,11 +256,10 @@ export const GitHubHostView: React.FC<GitHubHostViewProps> = ({
               <strong>Save</strong>. Your site goes live in ~30 seconds!
             </li>
             <li>
-              <strong>Or Automatic Rebuild:</strong> Set <strong>Source → GitHub Actions</strong> to
-              auto-deploy via{' '}
-              <code className="font-mono text-slate-900 dark:text-white">.github/workflows/deploy-pages.yml</code>{' '}
-              (automatically falls back to <code className="font-mono text-slate-900 dark:text-white">/docs</code>{' '}
-              so deployments never fail).
+              <strong>Or Automatic Rebuild:</strong> Set <strong>Source → GitHub Actions</strong>,
+              then open the <strong>Actions</strong> tab → <strong>Deploy ChessLens to GitHub Pages</strong>{' '}
+              → click <strong>Run workflow</strong> once to publish immediately (your repo must be{' '}
+              <strong>Public</strong> on a free GitHub account).
             </li>
             <li>
               Open <code className="font-mono text-slate-900 dark:text-white">https://&lt;username&gt;.github.io/&lt;repo&gt;/</code>{' '}
